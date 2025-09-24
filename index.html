@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>📊 Data Analysis Game</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<style>
+  :root{
+    --bg:#eef2f7; --panel:#fff; --accent:#0077cc; --ok:#2ca14b; --warn:#ff9e2c;
+  }
+  body { margin:0; font-family:Arial,Helvetica,sans-serif; background:var(--bg); color:#122; overflow:hidden; }
+  #levelSelectBox{
+    position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+    background:var(--panel); padding:22px; border-radius:12px; width:360px;
+    box-shadow:0 8px 30px rgba(10,20,40,0.12); text-align:center; z-index:60;
+  }
+  #levelSelectBox h2{ margin:0 0 10px 0; }
+  #levelSelectBox button{ display:block; width:80%; margin:8px auto; padding:10px; font-size:16px; border-radius:8px; border:0; background:var(--accent); color:#fff; cursor:pointer; }
+  #gameUI { display:none; width:920px; max-width:96vw; margin:12px auto; position:relative; }
+  #topBar { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px; }
+  #topButtons { display:flex; gap:8px; }
+  button.top { padding:8px 12px; border-radius:8px; border:0; cursor:pointer; background:#fff; box-shadow:0 4px 10px rgba(10,20,40,0.06); }
+  #questionBox{
+    background:var(--panel); padding:14px 18px; border-radius:10px; box-shadow:0 6px 20px rgba(10,20,40,0.08);
+    display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+  }
+  #question { font-weight:700; font-size:18px; min-width:420px; flex:1 1 auto; }
+  #answerInput { font-size:16px; padding:8px 10px; width:220px; border-radius:8px; border:2px solid #ccc; }
+  #submitBtn, #hintBtn { padding:8px 12px; border-radius:8px; border:0; cursor:pointer; font-size:15px; }
+  #submitBtn{ background:var(--ok); color:#fff; }
+  #hintBtn{ background:var(--warn); color:#fff; }
+
+  #choices { display:grid; grid-template-columns:repeat(2, 220px); gap:10px; margin-top:12px; justify-content:center; }
+  .choiceBtn { padding:10px 14px; font-size:15px; border-radius:8px; background:var(--accent); color:#fff; border:0; cursor:pointer; text-align:center; }
+  .choiceBtn:hover { filter:brightness(.95); }
+
+  #progress { margin-top:10px; display:flex; justify-content:space-between; align-items:center; color:#444; }
+  #hintDisplay { margin-top:12px; color:#b25400; font-weight:700; text-align:center; min-height:22px; }
+  #correctPopup { position:absolute; top:170px; left:50%; transform:translateX(-50%); font-size:22px; font-weight:800; color:#1b8a36; opacity:0; transition:opacity .25s ease; z-index:30; }
+
+  /* Three.js canvas full-screen but pointer-events none so UI works */
+  canvas#gameCanvas { position:fixed; inset:0; z-index:5; pointer-events:none; }
+
+  @media (max-width:900px){
+    #question{ min-width:260px; font-size:16px; }
+    #choices { grid-template-columns:repeat(1, 90%); }
+    #answerInput { width:160px; }
+  }
+</style>
+</head>
+<body>
+
+<div id="levelSelectBox">
+  <h2>Data Analysis — Select Level</h2>
+  <div style="font-size:13px;color:#666;margin-bottom:10px;">Each level = 10 mixed questions. Click or type answer. Press Enter to submit.</div>
+  <button onclick="startGame(1)">Level 1 — Easy</button>
+  <button onclick="startGame(2)">Level 2 — Medium</button>
+  <button onclick="startGame(3)">Level 3 — Hard</button>
+</div>
+
+<div id="gameUI">
+  <div id="topBar">
+    <div id="progress">
+      <div id="levelLabel">Level —</div>
+      <div id="qIndex">Question 0 / 10</div>
+    </div>
+    <div id="topButtons">
+      <button id="restartBtn" class="top">Restart</button>
+      <button id="homeBtn" class="top">Home</button>
+    </div>
+  </div>
+
+  <div id="questionBox">
+    <div id="question">Loading...</div>
+    <input id="answerInput" type="text" placeholder="Type answer or drop choice">
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      <button id="submitBtn">Submit</button>
+      <button id="hintBtn">Hint</button>
+    </div>
+
+    <div style="width:100%;"></div> <!-- wrap spacer -->
+    <div id="choices" aria-live="polite"></div>
+  </div>
+
+  <div id="hintDisplay"></div>
+  <div id="correctPopup">✅ Correct!</div>
+
+</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
+
+<script>
+/* ---------------------------
+   Three.js "stairs & barriers" (visual, optional)
+   --------------------------- */
+const canvas = document.getElementById('gameCanvas');
+const renderer = new THREE.WebGLRenderer({canvas, alpha:true});
+renderer.setSize(window.innerWidth, window.innerHeight);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(60, window.innerWidth/window.innerHeight, 0.1, 1000);
+camera.position.set(0, 10, 20);
+camera.lookAt(0,0,0);
+const light = new THREE.DirectionalLight(0xffffff, 1);
+light.position.set(10, 20, 10);
+scene.add(light);
+scene.add(new THREE.AmbientLight(0x404040,1.2));
+
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(100,100), new THREE.MeshLambertMaterial({color:0x228B22, transparent:true, opacity:0.6}));
+ground.rotation.x = -Math.PI/2;
+scene.add(ground);
+
+let player = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshLambertMaterial({color:0x0000ff}));
+player.position.set(0,0.5,0);
+scene.add(player);
+
+let barriers = [];
+function createStairsAndBarriers(){
+  // cleanup
+  barriers.forEach(b => scene.remove(b.mesh));
+  barriers = [];
+  let x=0, z=0;
+  for(let i=0;i<10;i++){
+    const step = new THREE.Mesh(new THREE.BoxGeometry(3,0.5,3), new THREE.MeshLambertMaterial({color:0x8B4513}));
+    step.position.set(x, 0.25 + i*0.5, z);
+    scene.add(step);
+    const barrier = new THREE.Mesh(new THREE.BoxGeometry(2,2,2), new THREE.MeshLambertMaterial({color:0xff4444}));
+    barrier.position.set(x, 1 + i*0.5, z-3);
+    scene.add(barrier);
+    barriers.push({mesh:barrier});
+    x = (i%2===0)? x+4 : x-4;
+    z -= 5;
+  }
+}
+
+/* animate */
+function animate(){
+  requestAnimationFrame(animate);
+  renderer.render(scene, camera);
+}
+animate();
+
+/* ---------------------------
+   Question bank (split by level) and utilities
+   --------------------------- */
+
+// We'll build level-specific pools and produce 10 random mixed questions per level.
+const levelPools = {
+  1: [ // Easy: identification, discrete/continuous, simple graphs
+    {q:"Is 'Eye Colour' categorical or numerical?", a:"categorical", choices:["Categorical","Numerical"], hint:"It's a label (e.g. blue, brown)."},
+    {q:"Is 'Number of Pets' discrete or continuous?", a:"discrete", choices:["Discrete","Continuous"], hint:"You can't have 2.5 pets."},
+    {q:"Best graph for 'Favourite Sport' (categories)?", a:"bar chart", choices:["Bar Chart","Histogram","Line Graph"], hint:"Categories -> bars."},
+    {q:"Best graph to show proportion of market share?", a:"pie chart", choices:["Pie Chart","Scatter Plot","Line Graph"], hint:"Proportions -> pie."},
+    {q:"Which average is not affected much by outliers?", a:"median", choices:["Mean","Median","Mode"], hint:"Median resists outliers."},
+    {q:"If most scores are 8 out of 10, which measure shows this?", a:"mode", choices:["Mean","Median","Mode"], hint:"Mode = most frequent value."},
+    {q:"Is 'Temperature' discrete or continuous?", a:"continuous", choices:["Discrete","Continuous"], hint:"Temperature can be 21.3°C."},
+    {q:"Histogram shows: (distribution / counts)?", a:"distribution", choices:["distribution","exact values","time series"], hint:"Histogram shows distribution over ranges."},
+    {q:"Which measure is the middle value when ordered?", a:"median", choices:["mean","median","mode"], hint:"Sort & pick the middle."},
+    {q:"Range of {2,5,10} is:", a:"8", choices:["5","7","8"], hint:"Range = max - min."}
+  ],
+  2: [ // Medium: interpretation, matching graphs, simple calculations
+    {q:"Best graph to show 'Monthly rainfall over a year'?", a:"line graph", choices:["Bar Chart","Pie Chart","Line Graph"], hint:"Trends over time -> line."},
+    {q:"Best graph to show 'Height vs Weight'?", a:"scatter plot", choices:["Scatter Plot","Histogram","Pie Chart"], hint:"Two numerical variables -> scatter."},
+    {q:"A histogram skewed right indicates many ___ values?", a:"low", choices:["low","high","equal"], hint:"Right tail -> few high values; many low."},
+    {q:"If mean = 50 and one outlier is 1000, which measure gives better centre?", a:"median", choices:["mean","median","mode"], hint:"Outliers pull the mean."},
+    {q:"If data are symmetric, mean and ___ are equal:", a:"median", choices:["mode","median","range"], hint:"Symmetry -> mean = median."},
+    {q:"What does an outlier generally represent?", a:"an unusual data point", choices:["the mean","an unusual data point","the median"], hint:"Outlier = far-away observation."},
+    {q:"If counts are grouped into ranges, which graph is used?", a:"histogram", choices:["histogram","pie chart","line graph"], hint:"Ranges -> histogram."},
+    {q:"Which is best for exact percent composition of whole?", a:"pie chart", choices:["line graph","pie chart","scatter plot"], hint:"Percent of whole -> pie."},
+    {q:"If dataset has two peaks, it's called:", a:"bimodal", choices:["bimodal","skewed","uniform"], hint:"Two modes -> bimodal."},
+    {q:"Mode of [2,3,3,4,5] is:", a:"3", choices:["2","3","4"], hint:"Most frequent value is 3."}
+  ],
+  3: [ // Hard: deeper interpretation, combined reasoning, small calculations
+    {q:"A study shows correlation r≈0.9. This means:", a:"strong positive relationship", choices:["no relationship","weak negative","strong positive relationship"], hint:"r near 1 -> strong positive."},
+    {q:"P-value < 0.05 commonly means:", a:"statistically significant", choices:["statistically significant","not significant","practically meaningless"], hint:"Small p-value -> reject null."},
+    {q:"Which is robust to outliers: mean or median?", a:"median", choices:["mean","median","both"], hint:"Median is robust."},
+    {q:"If distribution has long right tail, it's called:", a:"right skewed", choices:["left skewed","right skewed","symmetric"], hint:"Tail to the right -> right skew."},
+    {q:"Interquartile range (IQR) measures:", a:"middle 50% spread", choices:["middle 50% spread","total range","mean deviation"], hint:"IQR = Q3 - Q1."},
+    {q:"If sample size increases, standard error will:", a:"decrease", choices:["increase","decrease","stay same"], hint:"SE ∝ 1/√n."},
+    {q:"For two categorical variables, best plot is:", a:"stacked bar or contingency table", choices:["scatter plot","stacked bar or contingency table","histogram"], hint:"Categorical vs categorical -> contingency/stacked bar."},
+    {q:"A residual plot with pattern indicates:", a:"model misfit", choices:["good fit","model misfit","no heteroscedasticity"], hint:"Patterns show problems."},
+    {q:"If correlation is 0, then:", a:"no linear relationship", choices:["no relationship at all","no linear relationship","causation"], hint:"Correlation 0 implies no linear relation."},
+    {q:"Which measure uses square differences (gives more weight to outliers)?", a:"variance", choices:["variance","median","mode"], hint:"Variance uses squared deviations."}
+  ]
+};
+
+// State
+let difficultyLevel = 1;
+let questions = [];     // current 10-question set
+let currentIndex = 0;
+let hintClicks = 0;
+
+// DOM refs
+const levelSelectBox = document.getElementById('levelSelectBox');
+const gameUI = document.getElementById('gameUI');
+const questionBox = document.getElementById('questionBox');
+const questionEl = document.getElementById('question');
+const answerInput = document.getElementById('answerInput');
+const choicesDiv = document.getElementById('choices');
+const submitBtn = document.getElementById('submitBtn');
+const hintBtn = document.getElementById('hintBtn');
+const hintDisplay = document.getElementById('hintDisplay');
+const correctPopup = document.getElementById('correctPopup');
+const restartBtn = document.getElementById('restartBtn');
+const homeBtn = document.getElementById('homeBtn');
+const levelLabel = document.getElementById('levelLabel');
+const qIndex = document.getElementById('qIndex');
+
+// Helpers
+function normalizeText(s){
+  if(typeof s !== 'string') return String(s);
+  return s.trim().toLowerCase().replace(/\s+/g,' ');
+}
+function shuffle(arr){
+  for(let i=arr.length-1;i>0;i--){
+    const j = Math.floor(Math.random()*(i+1));
+    [arr[i],arr[j]] = [arr[j],arr[i]];
+  }
+}
+function generate10ForLevel(level){
+  const pool = levelPools[level] || [];
+  // pick random 10 (allow repeats if pool smaller)
+  const out = [];
+  while(out.length<10){
+    const copy = pool.slice();
+    shuffle(copy);
+    for(let i=0; i<copy.length && out.length<10; i++){
+      out.push(copy[i]);
+    }
+  }
+  // make deep-ish copy so we can annotate per-play
+  return out.map(it => ({...it}));
+}
+
+// Load/display
+function loadQuestion(){
+  hintClicks = 0;
+  hintDisplay.textContent = '';
+  answerInput.value = '';
+  answerInput.focus();
+
+  if(currentIndex >= questions.length){
+    // finished level
+    confetti({particleCount:300, spread:160, origin:{y:0.6}});
+    setTimeout(()=> {
+      alert('🎉 Level complete! Returning to level select.');
+      levelSelectBox.style.display = 'block';
+      gameUI.style.display = 'none';
+      // reset player position visually
+      player.position.set(0,0.5,0);
+    }, 400);
+    return;
+  }
+
+  const qObj = questions[currentIndex];
+  // question text
+  questionEl.textContent = qObj.q;
+  levelLabel.textContent = `Level ${difficultyLevel}`;
+  qIndex.textContent = `Question ${currentIndex+1} / ${questions.length}`;
+
+  // populate randomized choices
+  let choices = Array.isArray(qObj.choices) ? qObj.choices.slice() : [];
+  // If a numeric/answer-type question without choices, we show no choices.
+  if(choices.length>0){
+    shuffle(choices);
+    choicesDiv.innerHTML = '';
+    choices.forEach(ch => {
+      const btn = document.createElement('button');
+      btn.className = 'choiceBtn';
+      btn.type = 'button';
+      btn.textContent = ch;
+      // click fills input
+      btn.addEventListener('click', () => {
+        answerInput.value = ch;
+        answerInput.focus();
+      });
+      // drag support
+      btn.draggable = true;
+      btn.addEventListener('dragstart', e => e.dataTransfer.setData('text/plain', ch));
+      choicesDiv.appendChild(btn);
+    });
+    // enable drop on answerInput
+    answerInput.addEventListener('dragover', dragOverHandler);
+    answerInput.addEventListener('drop', dropHandler);
+  } else {
+    choicesDiv.innerHTML = ''; // no choices to show
+  }
+}
+
+function dragOverHandler(e){ e.preventDefault(); }
+function dropHandler(e){
+  e.preventDefault();
+  const data = e.dataTransfer.getData('text/plain');
+  answerInput.value = data;
+}
+
+// Answer checking: accepts case-insensitive matches for categorical answers;
+// for numeric answers, allow numeric expressions (typed), accept small tolerance.
+function isCorrectAnswer(studentRaw, correctRaw){
+  if(studentRaw == null) return false;
+  const student = studentRaw.toString().trim();
+  const correct = correctRaw;
+
+  // If correct is a number (numeric answer)
+  if(typeof correct === 'number'){
+    // try evaluate student expression
+    const val = safeEvalNormalized(student);
+    if(isNaN(val)) return false;
+    const tol = Math.max(0.01, Math.abs(correct)*0.005); // relative tolerance 0.5% or min 0.01
+    return Math.abs(val - correct) <= tol;
+  }
+
+  // otherwise treat both as text and compare lowercased tokens
+  return normalizeText(student) === normalizeText(String(correct));
+}
+
+// Evaluate simple numeric expression safely (supports ^, π, sqrt)
+function safeEvalNormalized(expr){
+  if(!expr || typeof expr !== 'string') return NaN;
+  // normalize tokens
+  let t = expr.replace(/\s+/g,'')
+              .replace(/\^/g,'**')
+              .replace(/π|PI|Pi/g,'Math.PI')
+              .replace(/√/g,'Math.sqrt')
+              .replace(/sqrt\(/gi,'Math.sqrt(');
+  try{
+    // eslint-disable-next-line no-new-func
+    return Function('"use strict";return ('+t+')')();
+  }catch(e){
+    return NaN;
+  }
+}
+
+// UI feedback
+function showCorrect(){
+  correctPopup.style.opacity = '1';
+  setTimeout(()=> correctPopup.style.opacity = '0', 900);
+  confetti({particleCount:100, spread:70, origin:{y:0.6}});
+  try{ new Audio('https://www.soundjay.com/human/applause-8.mp3').play(); }catch(e){}
+}
+
+// Submit handler
+function submitAnswer(){
+  if(currentIndex >= questions.length) return;
+  const qObj = questions[currentIndex];
+  const student = answerInput.value.trim();
+  if(student === '') { alert('Please enter or select an answer.'); answerInput.focus(); return; }
+
+  const correct = qObj.a;
+  if(isCorrectAnswer(student, correct)){
+    // mark barrier invisible (if exists)
+    if(barriers[currentIndex]) barriers[currentIndex].mesh.visible = false;
+    showCorrect();
+    currentIndex++;
+    setTimeout(() => loadQuestion(), 500);
+  } else {
+    // show hint (but don't reveal answer yet)
+    hintDisplay.textContent = '❌ Try again — or press Hint to see help.';
+    answerInput.focus();
+  }
+}
+
+// Hint: first click gives hint, second click reveals correct (but formatted)
+function showHint(){
+  if(currentIndex >= questions.length) return;
+  const qObj = questions[currentIndex];
+  hintClicks++;
+  if(hintClicks === 1){
+    hintDisplay.textContent = '💡 Hint: ' + (qObj.hint || 'Think about the question context.');
+  } else {
+    // reveal correct answer (format numbers nicely)
+    let reveal = qObj.a;
+    if(typeof reveal === 'number'){
+      // show rounded value for display (but numeric input accepted for equivalence)
+      reveal = Number(reveal.toFixed(3));
+    }
+    hintDisplay.textContent = `🔎 Answer: ${reveal}`;
+  }
+}
+
+/* -------------------------
+   Game control: start/restart
+   ------------------------- */
+function startGame(level){
+  difficultyLevel = level;
+  levelSelectBox.style.display = 'none';
+  gameUI.style.display = 'block';
+  // generate visual barriers
+  createStairsAndBarriers();
+
+  questions = generate10(level);
+  currentIndex = 0;
+  hintClicks = 0;
+  loadQuestion();
+}
+
+function generate10(level){
+  const pool = levelPools[level] || [];
+  // shuffle and pick 10 (if pool < 10, allow repeats but try to avoid exact duplicates)
+  const out = [];
+  const copy = pool.slice();
+  while(out.length < 10){
+    if(copy.length === 0) {
+      copy.push(...pool); // refill
+    }
+    shuffle(copy);
+    const item = copy.shift();
+    // shallow copy
+    out.push({...item});
+  }
+  return out;
+}
+
+/* -------------------------
+   Attach listeners & boot
+   ------------------------- */
+submitBtn.addEventListener('click', submitAnswer);
+hintBtn.addEventListener('click', showHint);
+
+// Enter key
+answerInput.addEventListener('keydown', (e) => {
+  if(e.key === 'Enter') { e.preventDefault(); submitAnswer(); }
+});
+
+// restart & home
+restartBtn.addEventListener('click', () => {
+  // regenerate for same level
+  createStairsAndBarriers();
+  questions = generate10(difficultyLevel);
+  currentIndex = 0;
+  loadQuestion();
+});
+homeBtn.addEventListener('click', () => {
+  levelSelectBox.style.display = 'block';
+  gameUI.style.display = 'none';
+  // reset three.js scene player
+  player.position.set(0,0.5,0);
+});
+
+// small safe-eval for typed numeric expressions
+function safeEvalNormalizedForUser(expr){
+  return safeEvalNormalized(expr);
+}
+
+/* -------------------------
+   Utilities - safe eval wrapper reused
+   ------------------------- */
+function safeEvalNormalized(expr){
+  if(!expr || typeof expr !== 'string') return NaN;
+  let t = expr.replace(/\s+/g,'')
+              .replace(/\^/g,'**')
+              .replace(/π|PI|Pi/g,'Math.PI')
+              .replace(/√/g,'Math.sqrt')
+              .replace(/sqrt\(/gi,'Math.sqrt(');
+  try{
+    // eslint-disable-next-line no-new-func
+    return Function('"use strict";return ('+t+')')();
+  }catch(e){
+    return NaN;
+  }
+}
+
+/* -------------------------
+   Initialize small default UI state
+   ------------------------- */
+function init(){
+  // ensure three.js canvas matches window
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  window.addEventListener('resize', () => {
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+  });
+
+  // keep player reset
+  createStairsAndBarriers();
+}
+
+init();
+
+/* ===========================
+   Small optional accessibility helpers:
+   - ensure choices accessible by keyboard: focusable
+   =========================== */
+choicesDiv.addEventListener('keydown', (e) => {
+  if(e.key === 'Enter' && document.activeElement.classList.contains('choiceBtn')){
+    document.activeElement.click();
+  }
+});
+
+/* ============
+   End
+   ============ */
+</script>
+</body>
+</html>
